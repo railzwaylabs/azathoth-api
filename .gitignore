@@ -1,0 +1,9 @@
+.env
+*.exe
+/azathoth-api
+
+# Rahasia lain
+.env.*
+*.pem
+*.key
+client_secret*.json

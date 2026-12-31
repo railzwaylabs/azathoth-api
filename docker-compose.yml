@@ -1,0 +1,12 @@
+# PostgreSQL untuk komputer pengembang saja.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: azathoth
+      POSTGRES_PASSWORD: azathoth
+      POSTGRES_DB: azathoth
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: ["db:/var/lib/postgresql/data"]
+volumes:
+  db:
