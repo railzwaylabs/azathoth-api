@@ -29,6 +29,7 @@ func TestStore(t *testing.T) {
 	t.Run("memory", func(t *testing.T) {
 		m := NewMemory()
 		testRules(t, backend{m, m.SetBanned, m.AddCharacter})
+		testAccounts(t, backend{m, m.SetBanned, m.AddCharacter})
 	})
 	t.Run("postgres", func(t *testing.T) {
 		url := os.Getenv("AZ_TEST_DATABASE_URL")
@@ -70,7 +71,7 @@ func TestStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer p.Close()
-		testRules(t, backend{p,
+		b := backend{p,
 			func(player string, banned bool) {
 				until := "-infinity"
 				if banned {
@@ -81,7 +82,9 @@ func TestStore(t *testing.T) {
 			func(player, region string, c Character) {
 				exec(`INSERT INTO characters (id, player_id, region_id, name, class_id, level, map_id) VALUES ($1::text::uuid,$2,$3,$4,$5,$6,$7)`,
 					c.ID, player, region, c.Name, c.ClassID, c.Level, c.MapID)
-			}})
+			}}
+		testRules(t, b)
+		testAccounts(t, b)
 		if _, err := admin.Exec(ctx, `INSERT INTO characters (player_id, region_id, name, class_id, map_id) VALUES ('p1','us','KAEL','HERO_001','MAP_001')`); err == nil {
 			t.Fatal("nama yang hanya beda huruf besar harusnya ditolak")
 		}

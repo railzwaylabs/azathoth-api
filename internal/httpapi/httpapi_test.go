@@ -82,7 +82,7 @@ func TestLoginAndRedeem(t *testing.T) {
 		}
 	}
 
-	wantCode(login("", 401), "invalid_token")
+	wantCode(login("", 400), "bad_request") // tanpa header = login versi baru, dan badannya kosong
 	wantCode(login("Basic abc", 401), "invalid_token")
 	wantCode(login("Bearer palsu", 401), "invalid_token")
 	wantCode(login("Bearer gangguan", 503), "unavailable")

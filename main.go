@@ -1,7 +1,9 @@
 // azathoth-api: pintu login Azathoth Online.
 //
-//	HP pemain  --token Unity, HTTPS-->  POST /v1/login           --> tiket sekali pakai
-//	Game server --tiket + kunci-->      POST /v1/tickets/redeem  --> PlayerId + daftar karakter
+//	HP pemain   --kode Google Play Games-->  POST /v1/login           --> session_id + PlayerId
+//	HP pemain   --session_id-->              POST /v1/tickets         --> tiket sekali pakai
+//	Game server --tiket + kunci-->           POST /v1/tickets/redeem  --> PlayerId + daftar karakter
+//	HP pemain   --token Akun Unity-->        POST /v1/links           --> akun yang sama di Android dan iPhone
 package main
 
 import (
@@ -17,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"azathoth-api/internal/googleplay"
 	"azathoth-api/internal/httpapi"
 	"azathoth-api/internal/store"
 	"azathoth-api/internal/unityauth"
@@ -32,8 +35,9 @@ func main() {
 
 type config struct {
 	addr, databaseURL, serverKey, projectID, environmentID string
+	googleClientFile, unityAccountsClientID                string // kosong = penyedia itu belum dipakai
 	allowMemory                                            bool
-	ticketTTL                                              time.Duration
+	ticketTTL, sessionTTL                                  time.Duration
 }
 
 func loadConfig(getenv func(string) string) (config, error) {
@@ -45,6 +49,10 @@ func loadConfig(getenv func(string) string) (config, error) {
 		environmentID: getenv("AZ_UNITY_ENVIRONMENT_ID"),
 		allowMemory:   getenv("AZ_ALLOW_MEMORY_STORE") == "true",
 		ticketTTL:     time.Minute,
+		sessionTTL:    30 * 24 * time.Hour,
+
+		googleClientFile:      getenv("AZ_GOOGLE_CLIENT_FILE"),
+		unityAccountsClientID: getenv("AZ_UNITY_ACCOUNTS_CLIENT_ID"),
 	}
 	if c.addr == "" {
 		c.addr = "127.0.0.1:8080"
@@ -55,6 +63,13 @@ func loadConfig(getenv func(string) string) (config, error) {
 			return c, errors.New("AZ_TICKET_TTL harus antara 10s dan 10m")
 		}
 		c.ticketTTL = ttl
+	}
+	if raw := getenv("AZ_SESSION_TTL"); raw != "" {
+		ttl, err := time.ParseDuration(raw)
+		if err != nil || ttl < time.Hour || ttl > 365*24*time.Hour {
+			return c, errors.New("AZ_SESSION_TTL harus antara 1h dan 8760h")
+		}
+		c.sessionTTL = ttl
 	}
 	// Lebih baik menolak menyala daripada menyala tanpa pengaman.
 	switch {
@@ -95,11 +110,26 @@ func run(log *slog.Logger) error {
 	defer db.Close()
 
 	api := &httpapi.API{
-		Tokens:    unityauth.New(cfg.projectID, cfg.environmentID),
-		Store:     db,
-		ServerKey: cfg.serverKey,
-		TicketTTL: cfg.ticketTTL,
-		Log:       log,
+		Tokens:     unityauth.New(cfg.projectID, cfg.environmentID),
+		Store:      db,
+		ServerKey:  cfg.serverKey,
+		TicketTTL:  cfg.ticketTTL,
+		SessionTTL: cfg.sessionTTL,
+		Log:        log,
+	}
+	if cfg.googleClientFile != "" {
+		google, err := googleplay.Load(cfg.googleClientFile)
+		if err != nil {
+			return fmt.Errorf("AZ_GOOGLE_CLIENT_FILE: %w", err)
+		}
+		api.Google = google
+	} else {
+		log.Warn("AZ_GOOGLE_CLIENT_FILE kosong: login Google Play Games mati")
+	}
+	if cfg.unityAccountsClientID != "" {
+		api.UnityAccounts = unityauth.NewAccounts(cfg.unityAccountsClientID)
+	} else {
+		log.Warn("AZ_UNITY_ACCOUNTS_CLIENT_ID kosong: menautkan Akun Unity mati")
 	}
 	server := &http.Server{
 		Addr:              cfg.addr,

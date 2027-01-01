@@ -59,6 +59,18 @@ type Store interface {
 	// EnterWorld memastikan karakternya masih ada tepat sebelum dimainkan, dan mencatat waktunya. Daftar di game
 	// server bisa tertinggal kalau jawaban penghapusan hilang di jalan.
 	EnterWorld(ctx context.Context, playerID, characterID, region string) error
+
+	// Login membuka pemain milik akun ini dan mencatat sesinya. Akun yang belum dikenal mendapat pemain baru kalau
+	// create, selain itu ErrUnknownIdentity. Dua login pertama yang bersamaan tetap menghasilkan satu pemain.
+	Login(ctx context.Context, who Identity, s NewSession, create bool) (playerID string, created bool, err error)
+	// Session mengembalikan pemain pemilik sesi dan memperpanjang masa berlakunya.
+	Session(ctx context.Context, sessionHash [32]byte, ttl time.Duration) (playerID string, err error)
+	Links(ctx context.Context, playerID string) ([]AccountLink, error)
+	// Link menautkan akun ke pemain yang sedang bermain. Kalau akun itu milik pemain lain, hasilnya ErrLinkedToOther
+	// beserta ringkasan keduanya, dan tidak ada yang berubah. Panggil lagi dengan switchTo = ID pemain itu untuk
+	// memindahkan perangkat ini ke sana. Tidak ada pemain atau karakter yang dihapus.
+	Link(ctx context.Context, sessionHash [32]byte, who Identity, switchTo string) (LinkResult, error)
+
 	Ping(ctx context.Context) error
 	Close()
 }

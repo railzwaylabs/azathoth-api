@@ -1,5 +1,8 @@
-// Package unityauth memeriksa access token Unity Authentication (UGS) tanpa memanggil Unity untuk setiap login:
-// kunci publik (JWKS) diambil sekali, disimpan, lalu dipakai untuk memeriksa tanda tangan RS256.
+// Package unityauth memeriksa token dari Unity tanpa memanggil Unity untuk setiap login: kunci publik (JWKS) diambil
+// sekali, disimpan, lalu dipakai untuk memeriksa tanda tangan RS256. Ada dua jenis token:
+//
+//   - New: access token Unity Authentication. Hanya untuk versi game yang lama.
+//   - NewAccounts: ID token Akun Unity (Unity Player Accounts), yaitu akun yang dibuat atau dibuka pemain di browser.
 package unityauth
 
 import (
@@ -24,10 +27,17 @@ const (
 	Issuer  = "https://player-auth.services.api.unity.com"
 	JWKSURL = Issuer + "/.well-known/jwks.json"
 
+	// Dari https://player-login.unity.com/.well-known/openid-configuration
+	AccountsIssuer  = "https://player-login.unity.com"
+	AccountsJWKSURL = AccountsIssuer + "/.well-known/jwks.json"
+
 	keysMaxAge      = 8 * time.Hour    // anjuran dokumentasi Unity
 	keysMinInterval = 30 * time.Second // token palsu dengan kid acak tidak boleh membuat kita membanjiri Unity
 	clockLeeway     = 30 * time.Second
 	maxTokenLength  = 8 << 10
+	// ID token Akun Unity bisa memindahkan seluruh akun, jadi hanya yang baru saja diterbitkan yang diterima.
+	// Cukup untuk login di browser lalu menjawab kotak konfirmasi di game.
+	accountsMaxAge = 15 * time.Minute
 )
 
 var (
@@ -40,6 +50,7 @@ var (
 type Verifier struct {
 	ProjectID     string
 	EnvironmentID string
+	ClientID      string // terisi berarti yang diperiksa ID token Akun Unity
 	URL           string
 	HTTP          *http.Client
 	Now           func() time.Time
@@ -60,16 +71,58 @@ func New(projectID, environmentID string) *Verifier {
 	}
 }
 
+// NewAccounts memeriksa ID token Akun Unity. clientID ada di Project Settings > Services > Unity Player Accounts.
+func NewAccounts(clientID string) *Verifier {
+	return &Verifier{ClientID: clientID, URL: AccountsJWKSURL, HTTP: &http.Client{Timeout: 5 * time.Second}, Now: time.Now}
+}
+
 type claims struct {
 	Issuer    string   `json:"iss"`
 	Subject   string   `json:"sub"`
-	Audience  []string `json:"aud"`
+	Audience  audience `json:"aud"`
 	ProjectID string   `json:"project_id"`
 	Expires   int64    `json:"exp"`
 	NotBefore int64    `json:"nbf"`
+	IssuedAt  int64    `json:"iat"`
 }
 
-// Verify mengembalikan PlayerId pemilik token.
+// audience: standar OpenID membolehkan satu teks atau daftar teks.
+type audience []string
+
+func (a *audience) UnmarshalJSON(raw []byte) error {
+	var one string
+	if json.Unmarshal(raw, &one) == nil {
+		*a = audience{one}
+		return nil
+	}
+	return json.Unmarshal(raw, (*[]string)(a))
+}
+
+// intended memastikan token ini memang dibuat untuk game kita, bukan untuk game lain yang juga memakai Unity.
+func (v *Verifier) intended(c claims, now time.Time) error {
+	if v.ClientID != "" {
+		switch issued := time.Unix(c.IssuedAt, 0); {
+		case c.Issuer != AccountsIssuer:
+			return fmt.Errorf("%w: iss", ErrInvalidToken)
+		case !slices.Contains(c.Audience, v.ClientID):
+			return fmt.Errorf("%w: client ID", ErrInvalidToken)
+		case now.After(issued.Add(accountsMaxAge)) || now.Before(issued.Add(-clockLeeway)):
+			return fmt.Errorf("%w: terlalu lama sejak diterbitkan", ErrInvalidToken)
+		}
+		return nil
+	}
+	switch {
+	case c.Issuer != Issuer:
+		return fmt.Errorf("%w: iss", ErrInvalidToken)
+	case c.ProjectID != v.ProjectID:
+		return fmt.Errorf("%w: project_id", ErrInvalidToken)
+	case !slices.Contains(c.Audience, "envId:"+v.EnvironmentID):
+		return fmt.Errorf("%w: environment", ErrInvalidToken)
+	}
+	return nil
+}
+
+// Verify mengembalikan ID pemilik token.
 func (v *Verifier) Verify(ctx context.Context, token string) (string, error) {
 	if len(token) == 0 || len(token) > maxTokenLength {
 		return "", fmt.Errorf("%w: panjang token", ErrInvalidToken)
@@ -110,18 +163,15 @@ func (v *Verifier) Verify(ctx context.Context, token string) (string, error) {
 		return "", err
 	}
 	now := v.Now()
+	if err := v.intended(c, now); err != nil {
+		return "", err
+	}
 	switch {
-	case c.Issuer != Issuer:
-		return "", fmt.Errorf("%w: iss", ErrInvalidToken)
-	case c.ProjectID != v.ProjectID:
-		return "", fmt.Errorf("%w: project_id", ErrInvalidToken)
-	case !slices.Contains(c.Audience, "envId:"+v.EnvironmentID):
-		return "", fmt.Errorf("%w: environment", ErrInvalidToken)
 	case c.Expires == 0 || now.After(time.Unix(c.Expires, 0).Add(clockLeeway)):
 		return "", fmt.Errorf("%w: kedaluwarsa", ErrInvalidToken)
 	case c.NotBefore != 0 && now.Before(time.Unix(c.NotBefore, 0).Add(-clockLeeway)):
 		return "", fmt.Errorf("%w: belum berlaku", ErrInvalidToken)
-	case c.Subject == "" || len(c.Subject) > 64:
+	case c.Subject == "" || len(c.Subject) > 128:
 		return "", fmt.Errorf("%w: sub", ErrInvalidToken)
 	}
 	return c.Subject, nil

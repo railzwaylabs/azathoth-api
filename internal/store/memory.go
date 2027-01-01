@@ -21,6 +21,9 @@ type Memory struct {
 	deleted    map[string]string            // ID karakter > PlayerId
 	banned     map[string]bool
 	known      map[string]bool
+	identities map[string]*memoryIdentity
+	sessions   map[[32]byte]*memorySession
+	linked     int
 }
 
 type memoryTicket struct {
@@ -42,6 +45,8 @@ func NewMemory() *Memory {
 		deleted:    map[string]string{},
 		banned:     map[string]bool{},
 		known:      map[string]bool{},
+		identities: map[string]*memoryIdentity{},
+		sessions:   map[[32]byte]*memorySession{},
 	}
 }
 

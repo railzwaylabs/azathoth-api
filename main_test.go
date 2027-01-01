@@ -25,7 +25,7 @@ func TestLoadConfigFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	for key, value := range map[string]string{"AZ_SERVER_KEY": "pendek", "AZ_UNITY_PROJECT_ID": "",
-		"AZ_UNITY_ENVIRONMENT_ID": "", "AZ_DATABASE_URL": "", "AZ_TICKET_TTL": "1h"} {
+		"AZ_UNITY_ENVIRONMENT_ID": "", "AZ_DATABASE_URL": "", "AZ_TICKET_TTL": "1h", "AZ_SESSION_TTL": "5m"} {
 		if try(key, value) == nil {
 			t.Errorf("%s=%q harusnya ditolak", key, value)
 		}

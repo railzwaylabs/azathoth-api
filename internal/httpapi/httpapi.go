@@ -1,12 +1,10 @@
-// Package httpapi berisi endpoint login pemain, serta penukaran tiket dan urusan karakter oleh game server.
+// Package httpapi berisi endpoint login dan akun pemain, serta penukaran tiket dan urusan karakter oleh game server.
 package httpapi
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -24,11 +22,14 @@ type TokenVerifier interface {
 }
 
 type API struct {
-	Tokens    TokenVerifier
-	Store     store.Store
-	ServerKey string
-	TicketTTL time.Duration
-	Log       *slog.Logger
+	Tokens        TokenVerifier // access token Unity Authentication, hanya untuk versi game yang lama
+	Google        GoogleChecker
+	UnityAccounts TokenVerifier // ID token Akun Unity, untuk ditautkan di Pengaturan
+	Store         store.Store
+	ServerKey     string
+	TicketTTL     time.Duration
+	SessionTTL    time.Duration
+	Log           *slog.Logger
 }
 
 func (a *API) Handler() http.Handler {
@@ -36,6 +37,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("GET /ping", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	mux.HandleFunc("GET /v1/account", a.account)
 	mux.HandleFunc("POST /v1/login", a.login)
+	mux.HandleFunc("POST /v1/tickets", a.ticket)
+	mux.HandleFunc("POST /v1/links", a.link)
 	mux.HandleFunc("POST /v1/tickets/redeem", a.serverOnly(a.redeem))
 	mux.HandleFunc("POST /v1/characters", a.serverOnly(a.createCharacter))
 	mux.HandleFunc("POST /v1/characters/enter", a.serverOnly(a.enterWorld))
@@ -49,8 +52,9 @@ type loginResponse struct {
 	ExpiresIn int    `json:"expires_in"`
 }
 
-// player mengenali pemain dari token Unity. ok false berarti jawabannya sudah ditulis.
-func (a *API) player(w http.ResponseWriter, r *http.Request) (playerID string, ok bool) {
+// legacyPlayer mengenali pemain versi game yang lama dari token Unity Authentication. ok false berarti jawabannya
+// sudah ditulis. Hapus bersama legacyLogin setelah semua pemain memakai versi baru.
+func (a *API) legacyPlayer(w http.ResponseWriter, r *http.Request) (playerID string, ok bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
 		writeError(w, http.StatusUnauthorized, "invalid_token")
@@ -69,36 +73,41 @@ func (a *API) player(w http.ResponseWriter, r *http.Request) (playerID string, o
 
 type accountResponse struct {
 	PlayerID string                `json:"player_id"`
-	Regions  []store.RegionSummary `json:"regions"` // yang terakhir dimainkan lebih dulu
+	Regions  []store.RegionSummary `json:"regions"` // yang terakhir dimainkan lebih dulu; kosong = belum punya karakter
+	Links    []store.AccountLink   `json:"links"`
 }
 
-// account dipanggil HP pemain sebelum memilih region: di region mana saja akun ini punya karakter.
+// account memeriksa session_id saat game dibuka, dan memberi tahu di region mana saja akun ini punya karakter.
 func (a *API) account(w http.ResponseWriter, r *http.Request) {
-	playerID, ok := a.player(w, r)
+	var playerID string
+	var ok bool
+	if strings.HasPrefix(bearer(r), sessionPrefix) {
+		playerID, _, ok = a.session(w, r)
+	} else {
+		playerID, ok = a.legacyPlayer(w, r)
+	}
 	if !ok {
 		return
 	}
-	switch regions, err := a.Store.Regions(r.Context(), playerID); {
-	case errors.Is(err, store.ErrBanned):
-		writeError(w, http.StatusForbidden, "account_banned")
-	case err != nil:
-		a.unavailable(w, "membaca akun", err)
-	default:
-		writeJSON(w, http.StatusOK, accountResponse{playerID, regions})
+	account, err := a.accountOf(r.Context(), playerID)
+	if err != nil {
+		a.refuse(w, "membaca akun", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, account)
+}
+
+// login: versi game yang lama mengirim token Unity di header, versi baru mengirim akun platform di badan permintaan.
+func (a *API) login(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") == "" {
+		a.platformLogin(w, r)
+	} else if playerID, ok := a.legacyPlayer(w, r); ok {
+		a.issueTicket(w, r, playerID)
 	}
 }
 
-// login dipanggil HP pemain. Token Unity hanya lewat HTTPS, tidak pernah lewat UDP game server.
-func (a *API) login(w http.ResponseWriter, r *http.Request) {
-	playerID, ok := a.player(w, r)
-	if !ok {
-		return
-	}
-
-	raw := make([]byte, 32)
-	rand.Read(raw) // crypto/rand menghentikan program kalau sumber acak gagal, jadi tidak ada error yang terlewat
-	ticket := base64.RawURLEncoding.EncodeToString(raw)
-
+func (a *API) issueTicket(w http.ResponseWriter, r *http.Request, playerID string) {
+	ticket := newSecret("")
 	switch err := a.Store.IssueTicket(r.Context(), playerID, sha256.Sum256([]byte(ticket)), a.TicketTTL); {
 	case errors.Is(err, store.ErrBanned):
 		writeError(w, http.StatusForbidden, "account_banned")
@@ -134,7 +143,7 @@ func (a *API) redeem(w http.ResponseWriter, r *http.Request) {
 		Ticket string `json:"ticket"`
 		Region string `json:"region"`
 	}
-	if !readBody(w, r, &body) {
+	if !readBody(w, r, 1<<10, &body) {
 		return
 	}
 	if body.Ticket == "" || !validRegion.MatchString(body.Region) {
@@ -179,7 +188,7 @@ func (a *API) createCharacter(w http.ResponseWriter, r *http.Request) {
 		MapID    string `json:"map_id"`
 		Slots    int    `json:"slots"`
 	}
-	if !readBody(w, r, &body) {
+	if !readBody(w, r, 1<<10, &body) {
 		return
 	}
 	if body.PlayerID == "" || !validRegion.MatchString(body.Region) || !validName.MatchString(body.Name) || !validHero.MatchString(body.ClassID) || !validMap.MatchString(body.MapID) ||
@@ -226,7 +235,7 @@ func (a *API) deleteCharacter(w http.ResponseWriter, r *http.Request) {
 
 func (a *API) changeCharacter(w http.ResponseWriter, r *http.Request, action string, change func(ownCharacter) error) {
 	var body ownCharacter
-	if !readBody(w, r, &body) {
+	if !readBody(w, r, 1<<10, &body) {
 		return
 	}
 	if body.PlayerID == "" || !validID.MatchString(body.CharacterID) || !validRegion.MatchString(body.Region) {
@@ -258,8 +267,8 @@ func (a *API) unavailable(w http.ResponseWriter, action string, err error) {
 }
 
 // readBody menulis jawabannya sendiri kalau isinya bukan JSON atau terlalu besar.
-func readBody(w http.ResponseWriter, r *http.Request, body any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(body); err != nil {
+func readBody(w http.ResponseWriter, r *http.Request, limit int64, body any) bool {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(body); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request")
 		return false
 	}
