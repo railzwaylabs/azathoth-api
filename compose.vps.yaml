@@ -1,0 +1,58 @@
+name: azathoth-backend
+services:
+  db:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: azathoth
+      POSTGRES_DB: azathoth
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env.vps}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "azathoth", "-d", "azathoth"]
+      interval: 5s
+      timeout: 4s
+      retries: 20
+    networks: [database]
+
+  api:
+    image: ${AZ_API_IMAGE:-azathoth-api:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    stop_grace_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      AZ_ADDR: "0.0.0.0:8080"
+      AZ_DATABASE_URL: "postgres://azathoth:${POSTGRES_PASSWORD:?required}@db:5432/azathoth?sslmode=disable"
+      AZ_ALLOW_MEMORY_STORE: "false"
+      AZ_SERVER_KEY: ${AZ_SERVER_KEY:?Set AZ_SERVER_KEY}
+      AZ_UNITY_PROJECT_ID: ${AZ_UNITY_PROJECT_ID:?Set AZ_UNITY_PROJECT_ID}
+      AZ_UNITY_ENVIRONMENT_ID: ${AZ_UNITY_ENVIRONMENT_ID:?Set AZ_UNITY_ENVIRONMENT_ID}
+      AZ_UNITY_ACCOUNTS_CLIENT_ID: ${AZ_UNITY_ACCOUNTS_CLIENT_ID:-}
+      AZ_GOOGLE_CLIENT_FILE: ${AZ_GOOGLE_CLIENT_FILE:-}
+      AZ_SESSION_TTL: ${AZ_SESSION_TTL:-720h}
+      AZ_TICKET_TTL: ${AZ_TICKET_TTL:-1m}
+    ports:
+      - "127.0.0.1:${AZ_API_PORT:-8080}:8080"
+    volumes:
+      - ./.secrets:/run/azathoth:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [default, database]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  database:
+    internal: true
+volumes:
+  pgdata:

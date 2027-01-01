@@ -41,6 +41,8 @@ func (a *API) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/links", a.link)
 	mux.HandleFunc("POST /v1/tickets/redeem", a.serverOnly(a.redeem))
 	mux.HandleFunc("POST /v1/characters", a.serverOnly(a.createCharacter))
+	mux.HandleFunc("POST /v1/world/open", a.serverOnly(a.openWorld))
+	mux.HandleFunc("POST /v1/world/save", a.serverOnly(a.saveWorld))
 	mux.HandleFunc("POST /v1/characters/enter", a.serverOnly(a.enterWorld))
 	mux.HandleFunc("POST /v1/characters/delete", a.serverOnly(a.deleteCharacter))
 	mux.HandleFunc("GET /healthz", a.health)

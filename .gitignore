@@ -7,3 +7,4 @@
 *.pem
 *.key
 client_secret*.json
+/.secrets/

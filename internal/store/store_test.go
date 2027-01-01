@@ -28,6 +28,7 @@ type backend struct {
 func TestStore(t *testing.T) {
 	t.Run("memory", func(t *testing.T) {
 		m := NewMemory()
+		testWorld(t,m)
 		testRules(t, backend{m, m.SetBanned, m.AddCharacter})
 		testAccounts(t, backend{m, m.SetBanned, m.AddCharacter})
 	})
@@ -83,6 +84,7 @@ func TestStore(t *testing.T) {
 				exec(`INSERT INTO characters (id, player_id, region_id, name, class_id, level, map_id) VALUES ($1::text::uuid,$2,$3,$4,$5,$6,$7)`,
 					c.ID, player, region, c.Name, c.ClassID, c.Level, c.MapID)
 			}}
+		testWorld(t,b)
 		testRules(t, b)
 		testAccounts(t, b)
 		if _, err := admin.Exec(ctx, `INSERT INTO characters (player_id, region_id, name, class_id, map_id) VALUES ('p1','us','KAEL','HERO_001','MAP_001')`); err == nil {
