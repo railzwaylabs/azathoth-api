@@ -42,6 +42,7 @@ type RegionSummary struct {
 type Store interface {
 	OpenWorld(context.Context, WorldOwner) (WorldState, error)
 	SaveWorld(context.Context, WorldOwner, WorldState) (int64, error)
+	CheckpointWorld(context.Context, WorldOwner, WorldCheckpoint) (int64, error)
 	// IssueTicket mencatat login lalu menyimpan hash tiket. Tiket lama milik pemain yang sama langsung hangus.
 	// Mengembalikan ErrBanned kalau akun sedang diblokir.
 	IssueTicket(ctx context.Context, playerID string, ticketHash [32]byte, ttl time.Duration) error
