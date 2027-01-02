@@ -11,6 +11,7 @@ import (
 
 func testWorld(t *testing.T, s Store) {
 	t.Helper()
+	t.Run("checkpoints", func(t *testing.T) { testCheckpoints(t, s) })
 	ctx := context.Background()
 	const player = "server-world-test"
 	if err := s.IssueTicket(ctx, player, hash("world-test"), time.Minute); err != nil {

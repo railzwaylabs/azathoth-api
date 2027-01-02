@@ -32,7 +32,8 @@ type memoryTicket struct {
 }
 
 type memoryCharacter struct {
-	world WorldState
+	world            WorldState
+	gameplayRevision int64
 	Character
 	region string
 	played time.Time

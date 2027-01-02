@@ -95,3 +95,36 @@ Melihat akun seorang pemain: `SELECT provider, display_name, linked_at, last_use
 Mengeluarkan semua perangkat: `DELETE FROM sessions WHERE player_id = '...';`
 
 Memblokir akun: `UPDATE players SET banned_until = 'infinity', ban_reason = '...' WHERE id = '...';`
+
+## Checkpoint dunia untuk FishNet
+
+Semua endpoint berikut memakai `POST` dan `X-Server-Key`. Satu koneksi karakter hanya boleh punya satu penulis. Server lama tetap bisa memakai `/v1/world/open` dan `/v1/world/save` dengan format lama. Endpoint tambahan ini tidak mengubah frekuensi penyimpanan server lama.
+
+1. Panggil `/v1/world/open` dengan `player_id`, `character_id` dan `region`. Muat `save` terakhir beserta `map_id` dan `level`. Simpan `revision` dari API untuk penulisan berikutnya. Setiap open menaikkan versi penyimpanan, membatalkan penulis lama dan memulai urutan aksi baru dari nol.
+2. Hitung aksi di memori server. Naikkan `gameplay_revision` untuk setiap perubahan yang diterima. Kirim satu snapshot lengkap untuk beberapa langkah lewat `/v1/world/checkpoint`. Nomor aksi boleh melompat. Semua kolom identitas dan snapshot wajib diisi. `save` adalah string berisi objek JSON hingga 1 MiB, seperti pada `/save`.
+3. Setelah respons sukses, gunakan `revision` yang dikembalikan untuk checkpoint berikutnya. `gameplay_revision` dalam respons menunjukkan aksi terakhir yang tercakup pada snapshot itu.
+
+Contoh setelah 40 langkah, dengan `revision` awal 7. Isi `save` disederhanakan untuk menunjukkan format transport.
+
+```json
+{
+  "player_id": "p1",
+  "character_id": "04956e50-289e-438d-9ec7-5747b103ff21",
+  "region": "sg",
+  "revision": 7,
+  "gameplay_revision": 40,
+  "save": "{\"x\":40}",
+  "level": 1,
+  "map_id": "MAP_001"
+}
+```
+
+Respons HTTP 200 adalah `{"revision":8,"gameplay_revision":40}`. Jika respons hilang, ulangi permintaan identik dengan `revision` 7 dan isi `save` persis sama. Selama checkpoint itu masih yang terbaru dan belum ada open baru, API mengembalikan versi 8 tanpa menulis dua kali.
+
+### Integrasi dan pemulihan
+
+- Urutkan penulisan per karakter. Selama satu permintaan berjalan, gabungkan perubahan posisi berikutnya di memori. Setelah sukses, kirim snapshot terbaru yang belum tersimpan. Jangan menurunkan urutan aksi jika respons datang terlambat.
+- Gunakan checkpoint berkala untuk posisi biasa. Simpan segera untuk transisi map, encounter, perubahan ekonomi atau progres penting, dan sebelum melepas sesi. Tunggu konfirmasi penyimpanan sebelum menyatakan perubahan penting selesai. Saat proses mati, perubahan sejak checkpoint sukses terakhir dapat hilang.
+- Setelah checkpoint pertama, gunakan endpoint checkpoint hingga sesi berakhir, termasuk untuk simpan langsung. `/v1/world/save` ditolak pada sesi itu karena tidak membawa nomor aksi. Server lama dapat membuka sesi baru seperti biasa.
+- HTTP 409 `world_conflict` berarti versi usang, isi retry berbeda, urutan aksi mundur, atau kepemilikan tidak berlaku. Hentikan penulis tersebut. Jangan menaikkan versi sendiri atau membuka ulang sesi untuk menimpa progres. Muat ulang progres saat karakter masuk kembali dengan sesi yang sah. Saat terjadi timeout atau HTTP 503, ulangi snapshot yang sama dengan jeda dan batas percobaan.
+- Migrasi `005_world_checkpoint.sql` dijalankan saat startup. Perbarui semua instance API sebelum mengaktifkan checkpoint di FishNet. PostgreSQL menyimpan snapshot terakhir. Mode memori tetap kehilangan data saat restart.
